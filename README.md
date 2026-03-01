@@ -14,12 +14,13 @@ A very small example project using **OpenAI Agents SDK for TypeScript**:
 ## Prereqs
 
 - Node.js 20+ (Node 22 recommended)
-- `OPENAI_API_KEY` set in your environment
 
 ## Setup
 
 ```bash
 npm install
+cp .env.example .env
+# edit .env and set OPENAI_API_KEY
 ```
 
 ## Run the store API
@@ -34,7 +35,6 @@ npm run dev:store
 In another terminal:
 
 ```bash
-export OPENAI_API_KEY=sk-...
 npm run dev:demo -- "Summarize https://example.com in 5 bullets"
 ```
 

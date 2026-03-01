@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import { run } from '@openai/agents';
 import { buildContext } from './context.js';
 import { makeAgents } from './agents.js';
