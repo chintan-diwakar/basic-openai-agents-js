@@ -14,6 +14,9 @@ import { makeAgents } from './agents.js';
 import { createToolSet, toolsForRole } from './toolsFactory.js';
 import type { RunEvent } from './runEvents.js';
 import { AgentResponseSchema } from './output.js';
+import { runUniversalCore } from './core/universal.js';
+import { routeAndRender } from './core/router.js';
+import { InboundEnvelopeSchema } from './core/envelopes.js';
 
 const app = express();
 app.use(express.json({ limit: '1mb' }));
@@ -117,57 +120,22 @@ app.get('/run-events', (req, res) => {
   res.json(filtered.slice(-limit));
 });
 
-// --- chat/orchestration endpoint
-
-type InboundEnvelope = {
-  channel: string; // whatsapp | voice | web | ...
-  conversationId: string;
-  userId?: string;
-  text: string;
-  channelConstraints?: unknown; // e.g. whatsapp template requirements
-};
-
-app.post('/chat', async (req, res) => {
-  const inbound = req.body as Partial<InboundEnvelope>;
-  if (!inbound.conversationId || !inbound.channel || !inbound.text) {
-    return res.status(400).json({
-      ok: false,
-      error: 'conversationId, channel, text are required',
-    });
-  }
-
-  const runId = crypto.randomUUID();
+async function universalChatHandler(inboundRaw: unknown, res: express.Response) {
   const storeBaseUrl = `http://localhost:${PORT}`;
-  const conversationId = inbound.conversationId; // narrowed by validation above
 
-  // Persist inbound
+  const inbound = InboundEnvelopeSchema.parse(inboundRaw);
+  const conversationId = inbound.conversationId;
+
+  // Persist inbound (human-facing)
+  const inboundText = inbound.content.type === 'text' ? inbound.content.text : JSON.stringify(inbound.content);
   await putInteraction(
     { baseUrl: storeBaseUrl },
-    {
-      conversationId,
-      agentName: `User:${inbound.channel}`,
-      direction: 'in',
-      text: inbound.text,
-    },
+    { conversationId, agentName: `User:${inbound.channel}`, direction: 'in', text: inboundText },
   );
 
   const recent = await getRecentInteractions({ baseUrl: storeBaseUrl }, conversationId, 30);
 
-  const context = buildContext({
-    conversationId: inbound.conversationId,
-    userInput:
-      [
-        `channel: ${inbound.channel}`,
-        inbound.channelConstraints ? `channelConstraints: ${JSON.stringify(inbound.channelConstraints)}` : undefined,
-        `message: ${inbound.text}`,
-      ]
-        .filter(Boolean)
-        .join('\n'),
-    recentInteractions: recent,
-  });
-
   const toolSet = createToolSet({ store: { baseUrl: storeBaseUrl } });
-
   const models = {
     triage: process.env.MODEL_TRIAGE ?? 'gpt-4.1-mini',
     planner: process.env.MODEL_PLANNER ?? 'gpt-4.1-mini',
@@ -187,6 +155,8 @@ app.post('/chat', async (req, res) => {
 
   // Runner hooks → store agent-to-agent lifecycle logs.
   const runner = new Runner();
+  const runId = crypto.randomUUID();
+
   runner.on('agent_start', (_ctx, agent) => {
     appendJsonl(RUN_EVENTS_PATH, {
       id: crypto.randomUUID(),
@@ -197,7 +167,6 @@ app.post('/chat', async (req, res) => {
       agent: agent.name,
     } satisfies RunEvent);
   });
-
   runner.on('agent_handoff', (_ctx, fromAgent, toAgent) => {
     appendJsonl(RUN_EVENTS_PATH, {
       id: crypto.randomUUID(),
@@ -209,7 +178,6 @@ app.post('/chat', async (req, res) => {
       toAgent: toAgent.name,
     } satisfies RunEvent);
   });
-
   runner.on('agent_tool_start', (_ctx, agent, tool, details) => {
     appendJsonl(RUN_EVENTS_PATH, {
       id: crypto.randomUUID(),
@@ -222,7 +190,6 @@ app.post('/chat', async (req, res) => {
       payload: { toolCall: details.toolCall },
     } satisfies RunEvent);
   });
-
   runner.on('agent_tool_end', (_ctx, agent, tool, result, details) => {
     appendJsonl(RUN_EVENTS_PATH, {
       id: crypto.randomUUID(),
@@ -235,7 +202,6 @@ app.post('/chat', async (req, res) => {
       payload: { toolCall: details.toolCall, result },
     } satisfies RunEvent);
   });
-
   runner.on('agent_end', (_ctx, agent, output) => {
     appendJsonl(RUN_EVENTS_PATH, {
       id: crypto.randomUUID(),
@@ -248,28 +214,74 @@ app.post('/chat', async (req, res) => {
     } satisfies RunEvent);
   });
 
-  const result = await runner.run(agents.triage, context);
+  const core = await runUniversalCore(
+    {
+      buildContextText: (env) =>
+        buildContext({
+          conversationId: env.conversationId,
+          userInput: `channel: ${env.channel}\nmessageId: ${env.messageId}\ncontent: ${JSON.stringify(env.content)}`,
+          recentInteractions: recent,
+        }),
+      runAgent: async ({ contextText }) => {
+        const result = await runner.run(agents.triage, contextText);
+        const lastAgent = result.lastAgent?.name;
+        return lastAgent
+          ? { finalOutput: result.finalOutput, lastAgent }
+          : { finalOutput: result.finalOutput };
+      },
+    },
+    inbound,
+  );
 
-  // Validate/normalize final output.
-  const final = AgentResponseSchema.parse(result.finalOutput);
+  const outbound = routeAndRender(core, {
+    whatsapp: { to: (inbound.channelMeta?.wa_id as string | undefined) ?? 'UNKNOWN_TO' },
+    voice: (inbound.channelMeta?.voiceId ? { voiceId: String(inbound.channelMeta.voiceId) } : {}),
+  });
+
+  const outText =
+    outbound.payload.kind === 'whatsapp'
+      ? outbound.payload.messages.map((m) => m.text.body).join('\n\n')
+      : outbound.payload.speakText;
 
   await putInteraction(
     { baseUrl: storeBaseUrl },
-    {
-      conversationId: inbound.conversationId,
-      agentName: result.lastAgent?.name ?? 'UnknownAgent',
-      direction: 'out',
-      text: final.text,
-    },
+    { conversationId, agentName: outbound.meta.lastAgent ?? 'UnknownAgent', direction: 'out', text: outText },
   );
 
-  return res.json({
-    ok: true,
-    runId,
-    channel: inbound.channel,
-    conversationId,
-    response: final,
-  });
+  return res.json({ ok: true, runId, outbound });
+}
+
+// --- universal endpoint (envelope-based)
+app.post('/universal/chat', async (req, res) => {
+  try {
+    return await universalChatHandler(req.body, res);
+  } catch (e: any) {
+    return res.status(400).json({ ok: false, error: e?.message ?? 'invalid inbound envelope' });
+  }
+});
+
+// --- legacy endpoint (simple shape) -> adapts to universal
+app.post('/chat', async (req, res) => {
+  const body = req.body as any;
+  if (!body?.conversationId || !body?.channel || !body?.text) {
+    return res.status(400).json({ ok: false, error: 'conversationId, channel, text are required' });
+  }
+
+  const adapted = {
+    messageId: body.messageId ?? crypto.randomUUID(),
+    conversationId: String(body.conversationId),
+    channel: String(body.channel),
+    userId: body.userId ? String(body.userId) : undefined,
+    timestamp: new Date().toISOString(),
+    content: { type: 'text', text: String(body.text) },
+    channelMeta: body.channelMeta ?? (body.channel === 'whatsapp' ? { wa_id: body.wa_id ?? body.to } : undefined),
+  };
+
+  try {
+    return await universalChatHandler(adapted, res);
+  } catch (e: any) {
+    return res.status(400).json({ ok: false, error: e?.message ?? 'invalid inbound envelope' });
+  }
 });
 
 app.listen(PORT, () => {
