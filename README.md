@@ -9,7 +9,10 @@ A very small example project using **OpenAI Agents SDK for TypeScript**:
   - `fetch_url`
   - `save_interaction` (calls local store API)
 - **Basic context builder**: pulls the last N interactions and formats a transcript
-- **Local store API**: `POST /interactions` + `GET /interactions` writing to `data/interactions.jsonl`
+- **API**:
+  - store: `POST /interactions` + `GET /interactions` (writes `data/interactions.jsonl`)
+  - run logs: `POST /run-events` + `GET /run-events` (writes `data/run_events.jsonl`)
+  - chat orchestration: `POST /chat` (runs the agent workflow and returns structured JSON)
 
 ## Prereqs
 
@@ -23,14 +26,22 @@ cp .env.example .env
 # edit .env and set OPENAI_API_KEY
 ```
 
-## Run the store API
+## Run the API server
 
 ```bash
 npm run dev:store
 # http://localhost:3001/healthz
 ```
 
-## Run the demo agent loop
+## Call the chat endpoint
+
+```bash
+curl -s http://localhost:3001/chat \
+  -H 'content-type: application/json' \
+  -d '{"channel":"whatsapp","conversationId":"demo","text":"Hello"}' | jq
+```
+
+## Run the demo client
 
 In another terminal:
 
@@ -38,21 +49,28 @@ In another terminal:
 npm run dev:demo -- "Summarize https://example.com in 5 bullets"
 ```
 
-The demo will:
+## API
 
-1. POST an `in` interaction (user input) to the store
-2. Fetch recent interactions for the conversation
-3. Build a simple context string
-4. Run the `Triage` agent (handoffs to Planner/Researcher/Writer)
-5. POST an `out` interaction (final output) to the store
+### Chat orchestration
 
-## Store API
+- `POST /chat`
+  - body: `{ channel, conversationId, text, channelConstraints? }`
+  - returns: `{ response: { text, format?, blocks?, channelPayloads? }, runId }`
+
+### Interaction store
 
 - `POST /interactions`
   - body: `{ conversationId, agentName, direction: 'in'|'out', text }`
 - `GET /interactions?conversationId=demo&limit=20`
 
-Data is appended to: `data/interactions.jsonl`
+Appends to: `data/interactions.jsonl`
+
+### Run event logs (agent-to-agent, tool calls)
+
+- `GET /run-events?conversationId=demo&limit=200`
+- `GET /run-events?runId=<uuid>&limit=500`
+
+Appends to: `data/run_events.jsonl`
 
 ## Notes
 

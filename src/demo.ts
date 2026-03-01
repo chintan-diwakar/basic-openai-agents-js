@@ -1,38 +1,31 @@
 import 'dotenv/config';
-import { run } from '@openai/agents';
-import { buildContext } from './context.js';
-import { makeAgents } from './agents.js';
-import { makeTools } from './tools.js';
-import { getRecentInteractions, putInteraction } from './storeClient.js';
 
-const STORE_BASE_URL = process.env.STORE_BASE_URL ?? 'http://localhost:3001';
+const API_BASE_URL = process.env.STORE_BASE_URL ?? 'http://localhost:3001';
 
 async function main() {
   const conversationId = process.env.CONVERSATION_ID ?? 'demo';
-  const userInput = process.argv.slice(2).join(' ') || 'Write a short welcome message for my README.';
+  const channel = process.env.CHANNEL ?? 'web';
+  const text = process.argv.slice(2).join(' ') || 'Write a short welcome message for my README.';
 
-  // Save inbound
-  await putInteraction(
-    { baseUrl: STORE_BASE_URL },
-    { conversationId, agentName: 'User', direction: 'in', text: userInput },
-  );
+  const res = await fetch(`${API_BASE_URL}/chat`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      channel,
+      conversationId,
+      text,
+    }),
+  });
 
-  const recent = await getRecentInteractions({ baseUrl: STORE_BASE_URL }, conversationId, 20);
-  const context = buildContext({ conversationId, userInput, recentInteractions: recent });
+  if (!res.ok) {
+    // eslint-disable-next-line no-console
+    console.error(await res.text());
+    process.exit(1);
+  }
 
-  const tools = makeTools({ store: { baseUrl: STORE_BASE_URL } });
-  const agents = makeAgents([tools.get_time, tools.fetch_url, tools.save_interaction]);
-
-  const result = await run(agents.triage, context);
-
-  // Save outbound
-  await putInteraction(
-    { baseUrl: STORE_BASE_URL },
-    { conversationId, agentName: result.lastAgent?.name ?? 'UnknownAgent', direction: 'out', text: String(result.finalOutput) },
-  );
-
+  const json = (await res.json()) as any;
   // eslint-disable-next-line no-console
-  console.log(result.finalOutput);
+  console.log(json.response?.text ?? json);
 }
 
 main().catch((err) => {
