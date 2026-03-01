@@ -33,12 +33,18 @@ npm run dev:store
 # http://localhost:3001/healthz
 ```
 
-## Call the chat endpoint
+## Universal chat endpoint
 
 ```bash
-curl -s http://localhost:3001/chat \
+curl -s http://localhost:3001/universal/chat \
   -H 'content-type: application/json' \
-  -d '{"channel":"whatsapp","conversationId":"demo","text":"Hello"}' | jq
+  -d '{
+    "messageId":"m1",
+    "conversationId":"demo",
+    "channel":"whatsapp",
+    "content": {"type":"text","text":"Hello"},
+    "channelMeta": {"wa_id":"919999999999"}
+  }' | jq
 ```
 
 ## Run the demo client

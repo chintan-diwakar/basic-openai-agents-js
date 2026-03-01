@@ -7,6 +7,7 @@
   "scripts": {
     "dev:store": "tsx src/server.ts",
     "dev:demo": "tsx src/demo.ts",
+    "demo:whatsapp": "tsx src/demos/whatsappDemo.ts",
     "build": "tsc",
     "start:store": "node dist/server.js",
     "start:demo": "node dist/demo.js"
